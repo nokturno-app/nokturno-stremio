@@ -366,8 +366,8 @@ def bez_lokalnich_uloziste(options, resolve=None):
         if not url:
             continue
         host = urllib.parse.urlsplit(url if "://" in url else "http://" + url).hostname or ""
-        try:
-            adresy = list(resolve(host))
+        try:   # bez hostitele (místní složka `/media`, `file://`) není co překládat – na veřejné instanci ven
+            adresy = list(resolve(host)) if host else []
         except OSError:
             adresy = []
         if not adresy or any(sit.zakazana(a) for a in adresy):

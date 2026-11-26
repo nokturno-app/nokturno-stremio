@@ -438,7 +438,7 @@
             <label class="pole"><span>Název (ukáže se u streamu)</span>
               <input type="text" name="dav1_name" spellcheck="false" placeholder="třeba NAS"></label>
             <label class="pole"><span>Adresa složky</span>
-              <input type="url" name="dav1_url" autocapitalize="off" spellcheck="false" placeholder="https://… nebo smb://…"></label>
+              <input type="text" inputmode="url" name="dav1_url" autocapitalize="off" spellcheck="false" placeholder="https://…, smb://… nebo /složka"></label>
             <label class="pole"><span>Uživatelské jméno</span>
               <input type="text" name="dav1_username" autocapitalize="off" spellcheck="false"></label>
             <label class="pole"><span>Heslo</span>
@@ -452,7 +452,7 @@
             <label class="pole"><span>Název (ukáže se u streamu)</span>
               <input type="text" name="dav2_name" spellcheck="false" placeholder="třeba NAS"></label>
             <label class="pole"><span>Adresa složky</span>
-              <input type="url" name="dav2_url" autocapitalize="off" spellcheck="false" placeholder="https://… nebo smb://…"></label>
+              <input type="text" inputmode="url" name="dav2_url" autocapitalize="off" spellcheck="false" placeholder="https://…, smb://… nebo /složka"></label>
             <label class="pole"><span>Uživatelské jméno</span>
               <input type="text" name="dav2_username" autocapitalize="off" spellcheck="false"></label>
             <label class="pole"><span>Heslo</span>
@@ -466,7 +466,7 @@
             <label class="pole"><span>Název (ukáže se u streamu)</span>
               <input type="text" name="dav3_name" spellcheck="false" placeholder="třeba NAS"></label>
             <label class="pole"><span>Adresa složky</span>
-              <input type="url" name="dav3_url" autocapitalize="off" spellcheck="false" placeholder="https://… nebo smb://…"></label>
+              <input type="text" inputmode="url" name="dav3_url" autocapitalize="off" spellcheck="false" placeholder="https://…, smb://… nebo /složka"></label>
             <label class="pole"><span>Uživatelské jméno</span>
               <input type="text" name="dav3_username" autocapitalize="off" spellcheck="false"></label>
             <label class="pole"><span>Heslo</span>
@@ -482,7 +482,7 @@
           <summary>Jak na to – adresa, heslo, jak pojmenovat soubory</summary>
           <div class="obsah">
             <ol>
-              <li>Adresa je složka na WebDAV, třeba <code>https://nas.example.cz/remote.php/dav/files/jmeno/Video/</code> (Nextcloud) nebo <code>https://server:10000/</code>. Tvar <code>davs://</code> z Kodi jde taky. Sdílená složka SMB (Windows, Samba na NAS) má tvar <code>smb://nas/Video/</code>, jde jen z aplikace v domácí síti.</li>
+              <li>Adresa je složka na WebDAV, třeba <code>https://nas.example.cz/remote.php/dav/files/jmeno/Video/</code> (Nextcloud) nebo <code>https://server:10000/</code>. Tvar <code>davs://</code> z Kodi jde taky. Sdílená složka SMB (Windows, Samba na NAS) má tvar <code>smb://nas/Video/</code>, jde jen z aplikace v domácí síti. Místní složku zadáš cestou, třeba <code>/media</code> – hodí se, když aplikace běží v Dockeru a složku s filmy do kontejneru namapuješ. Jde jen v aplikaci u tebe, ne na veřejném serveru.</li>
               <li>Jméno a heslo jsou ty, kterými se k úložišti přihlašuješ. Zůstanou jen v adrese doplňku; při přehrání je pošle tvůj přehrávač přímo úložišti, takže soubor neteče přes tento server.</li>
               <li>Soubory pojmenuj jako obvykle: <code>Pelisky (1999).mkv</code>, nebo složka <code>Sherlock/Season 1/S01E02.mkv</code>. Nový soubor se ukáže nejpozději do hodiny.</li>
             </ol>
@@ -1440,7 +1440,7 @@ function problem(n = sHesly(nastaveni())) {
   for (const i of [1, 2, 3]) {
     const url = n["dav" + i + "_url"];
     if (!url && (n["dav" + i + "_username"] || n["dav" + i + "_password"])) return "U úložiště " + i + " chybí adresa.";
-    if (url && !/^((https?|davs?|smb):\/\/[^\/]+|\\\\[^\\]+)/i.test(url)) return "Adresa úložiště " + i + " má začínat https://, http://, davs:// nebo smb://.";
+    if (url && !/^((https?|davs?|smb):\/\/[^\/]+|file:\/\/\/.+|\/[^\/]|\\\\[^\\]+)/i.test(url)) return "Adresa úložiště " + i + " má začínat https://, http://, davs://, smb:// nebo / (místní složka).";
   }
   return "";
 }

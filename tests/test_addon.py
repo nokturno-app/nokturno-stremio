@@ -1535,6 +1535,9 @@ class TestVlastniUloziste(unittest.TestCase):
                                                                        resolve=lambda h: adresy[h]), host)
         self.assertNotIn("dav1_url", config.bez_lokalnich_uloziste({"dav1_url": "http://neexistuje/"},
                                                                    resolve=lambda h: []))
+        for mistni in ("/media", "file:///media/filmy"):   # místní složka na veřejné instanci ven, i kdyby se cokoli překládalo
+            self.assertNotIn("dav1_url", config.bez_lokalnich_uloziste({"dav1_url": mistni},
+                                                                       resolve=lambda h: ["93.184.216.34"]), mistni)
 
     def test_verejny_pozadavek_localhost_nedostane(self):
         kousek = config.encode(config.from_mapping({"ws_username": "u", "ws_password": "p",

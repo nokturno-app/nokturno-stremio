@@ -4437,3 +4437,21 @@ class TestHlidacPosluchacu(unittest.TestCase):
         pady.zaznamenej.assert_called_once()
         self.assertIn("HTTPS", str(pady.zaznamenej.call_args[0][0]))
         self.assertEqual(hlidac.spatne, 0, "další hlášení až po dalších třech neúspěších")
+
+    def test_mezera_po_uspani_pocitadlo_vynuluje(self):
+        import socket
+        from nokturno import server as srv
+        hluchy = socket.socket()
+        hluchy.bind(("127.0.0.1", 0))
+        hluchy.listen(8)
+        self.addCleanup(hluchy.close)
+        pady = mock.Mock()
+        hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", hluchy.getsockname()[1], True)],
+                                      pady=pady, timeout_s=0.3)
+        with self.assertLogs("nokturno", "WARNING"):
+            self.assertFalse(hlidac.kolo())
+            self.assertFalse(hlidac.kolo())
+            hlidac.posledni -= 1000   # počítač se uspal
+            self.assertFalse(hlidac.kolo())
+        self.assertEqual(hlidac.spatne, 1)
+        pady.zaznamenej.assert_not_called()

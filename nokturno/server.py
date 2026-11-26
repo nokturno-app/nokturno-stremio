@@ -162,16 +162,25 @@ def hlidac_ukoncit(env=os.environ):
 class HlidacPosluchacu:
     """`posluchace` = [(jméno, host, port, https)]. `ukoncit` jen tam, kde proces někdo znovu spustí (`hlidac_ukoncit`)."""
 
-    def __init__(self, posluchace, pady=None, ukoncit=False, selhani=HLIDAC_SELHANI, timeout_s=HLIDAC_TIMEOUT_S):
+    def __init__(self, posluchace, pady=None, ukoncit=False, selhani=HLIDAC_SELHANI, timeout_s=HLIDAC_TIMEOUT_S,
+                 mezera_s=None):
         self.posluchace = list(posluchace)
         self.pady = pady
         self.ukoncit = ukoncit
         self.selhani = selhani
         self.timeout_s = timeout_s
         self.spatne = 0
+        self.posledni = None
+        self.mezera_s = 3 * HLIDAC_S if mezera_s is None else mezera_s
 
     def kolo(self):
-        """Jedno kolo; True = posluchače neodpověděly `selhani`× za sebou (už nahlášeno)."""
+        """Jedno kolo; True = posluchače neodpověděly `selhani`× za sebou (už nahlášeno).
+        Mezera mezi koly (uspaný počítač) počítadlo nuluje, jinak by se kola před spánkem a po něm sečetla."""
+        ted = time.time()
+        if self.posledni is not None and ted - self.posledni > self.mezera_s:
+            _LOGGER.info("hlídač: mezera %d s (spánek?), počítám znovu", ted - self.posledni)
+            self.spatne = 0
+        self.posledni = ted
         vadne = [jmeno for jmeno, host, port, https in self.posluchace
                  if not _zkus_posluchac(host, port, https, self.timeout_s)]
         if not vadne:

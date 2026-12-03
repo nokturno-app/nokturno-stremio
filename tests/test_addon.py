@@ -1062,6 +1062,18 @@ class TestKatalogy(unittest.TestCase):
         self.assertNotIn("zeme_ne", vk[1])   # výběr zemí původu má přednost
         self.assertNotIn("without_origin_country", config.vk_parametry(vk[1]))
 
+    def test_vyloucene_zanry(self):
+        vk = config.vlastni_katalogy([{"n": "A", "t": "movie", "g": [28], "g_ne": [27, 16, 27, 28, "x", 0, True]},
+                                      {"n": "B", "t": "movie", "g_ne": "27"},
+                                      {"n": "C", "t": "movie", "g_ne": [27, 99999999]}])
+        self.assertEqual(vk[0]["g_ne"], [27, 16])
+        self.assertEqual(config.vk_parametry(vk[0])["without_genres"], "27,16")
+        self.assertNotIn("g_ne", vk[1])
+        self.assertNotIn("without_genres", config.vk_parametry(vk[1]))
+        self.assertEqual(vk[2]["g_ne"], [27])   # ID mimo rozsah pravidla `DISCOVER_PARAMS` se zahodí
+        from nokturno.core.lib.dash_api import DISCOVER_PARAMS
+        self.assertRegex(config.vk_parametry(vk[0])["without_genres"], DISCOVER_PARAMS["without_genres"])
+
     def test_zeme_puvodu(self):
         from nokturno import config
         vk = config.vlastni_katalogy([{"n": "A", "t": "movie", "zeme": ["CZ", "XX", "SK", "CZ", 5]},
@@ -4436,9 +4448,11 @@ class TestHlidacPosluchacu(unittest.TestCase):
             self.assertTrue(hlidac.kolo())
         text = "\n".join(log.output)
         self.assertIn("neodpověděl (HTTPS)", text)
+        self.assertRegex(text, r"HTTPS: \w+(Error|Exception|Timeout)\w*: .* po \d+\.\d s", "důvod selhání v logu")
         self.assertIn("MainThread", text, "zásobníky všech vláken")
         pady.zaznamenej.assert_called_once()
-        self.assertIn("HTTPS", str(pady.zaznamenej.call_args[0][0]))
+        self.assertEqual(str(pady.zaznamenej.call_args[0][0]), "posluchač neodpovídá: HTTPS",
+                         "otisk pádu nese jen jména, bez důvodů")
         self.assertEqual(hlidac.spatne, 0, "další hlášení až po dalších třech neúspěších")
 
     def test_mezera_po_uspani_pocitadlo_vynuluje(self):

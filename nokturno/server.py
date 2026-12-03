@@ -120,7 +120,7 @@ HLIDAC_TIMEOUT_S = 10
 
 
 def _zkus_posluchac(host, port, https=False, timeout=HLIDAC_TIMEOUT_S):
-    """True, když posluchač odpoví na /health stavem 200."""
+    """Prázdný řetězec, když posluchač odpoví na /health stavem 200; jinak důvod selhání (do logu hlídače)."""
     import http.client   # noqa: PLC0415 – jen pro hlídač
     if host in ("", "0.0.0.0"):
         host = "127.0.0.1"
@@ -133,11 +133,13 @@ def _zkus_posluchac(host, port, https=False, timeout=HLIDAC_TIMEOUT_S):
         spojeni = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
     else:
         spojeni = http.client.HTTPConnection(host, port, timeout=timeout)
+    zacatek = time.monotonic()
     try:
         spojeni.request("GET", "/health", headers={"Connection": "close", "User-Agent": "nokturno-hlidac"})
-        return spojeni.getresponse().status == 200
-    except (OSError, http.client.HTTPException):
-        return False
+        status = spojeni.getresponse().status
+        return "" if status == 200 else f"status {status}"
+    except (OSError, http.client.HTTPException) as e:
+        return f"{type(e).__name__}: {e} po {time.monotonic() - zacatek:.1f} s"
     finally:
         spojeni.close()
 
@@ -181,19 +183,21 @@ class HlidacPosluchacu:
             _LOGGER.info("hlídač: mezera %d s (spánek?), počítám znovu", ted - self.posledni)
             self.spatne = 0
         self.posledni = ted
-        vadne = [jmeno for jmeno, host, port, https in self.posluchace
-                 if not _zkus_posluchac(host, port, https, self.timeout_s)]
+        duvody = [(jmeno, duvod) for jmeno, host, port, https in self.posluchace
+                  if (duvod := _zkus_posluchac(host, port, https, self.timeout_s))]
+        vadne = [jmeno for jmeno, _ in duvody]
+        popis = "; ".join(f"{jmeno}: {duvod}" for jmeno, duvod in duvody)
         if not vadne:
             if self.spatne:
                 _LOGGER.info("posluchače zase odpovídají")
             self.spatne = 0
             return False
         self.spatne += 1
-        _LOGGER.warning("posluchač neodpovídá na /health: %s (%d/%d)", ", ".join(vadne), self.spatne, self.selhani)
+        _LOGGER.warning("posluchač neodpovídá na /health: %s (%d/%d)", popis, self.spatne, self.selhani)
         if self.spatne < self.selhani:
             return False
         self.spatne = 0
-        _LOGGER.error("doplněk %d× za sebou neodpověděl (%s), zásobníky vláken:", self.selhani, ", ".join(vadne))
+        _LOGGER.error("doplněk %d× za sebou neodpověděl (%s): %s, zásobníky vláken:", self.selhani, ", ".join(vadne), popis)
         for radek in _zasobniky_vlaken():
             _LOGGER.error("  %s", radek)
         if self.pady is not None:

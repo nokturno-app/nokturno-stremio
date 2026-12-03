@@ -204,6 +204,11 @@ def _vk_jeden(c):
     out = {"n": " ".join(str(c.get("n") or "").split())[:40], "t": "series" if c.get("t") == "series" else "movie",
            "g": [x for x in g if 0 < x < 1000000], "k": [k for k in c.get("k") or [] if k in VK_KLICOVA_SLOVA][:mycat_lib.MAX_KEYWORDS],
            "j": "or" if c.get("j") == "or" else "and"}
+    ne = c.get("g_ne") if isinstance(c.get("g_ne"), list) else []   # vyloučené žánry (bez těch z `g`, nejvýš 10)
+    ne = mycat_lib.genres_exclude_of({"genres": out["g"], "genres_exclude": [x for x in ne if isinstance(x, (int, str))]})
+    ne = [x for x in ne if x < 1000000]
+    if ne:
+        out["g_ne"] = ne
     try:
         posl = int(c.get("posl") or 0)
     except (TypeError, ValueError):
@@ -294,6 +299,7 @@ def vk_parametry(c):
               "with_keywords": "|".join(VK_KLICOVA_SLOVA[k] for k in c.get("k") or []),
               "with_origin_country": "|".join(c.get("zeme") or []),
               "without_origin_country": "|".join(c.get("zeme_ne") or []),
+              "without_genres": ",".join(str(x) for x in c.get("g_ne") or []),
               "with_original_language": "|".join(dict.fromkeys(
                   lang for z in c.get("zeme") or [] for lang in mycat_lib.COUNTRY_LANGS.get(z, ())))
               if c.get("zeme") else c.get("l") or "", "year_from": year_from,

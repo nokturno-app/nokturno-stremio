@@ -164,6 +164,12 @@ public class MainActivity extends Activity {
     private class Most {
         @JavascriptInterface
         public void otevri(String url) {
+            // formulář nastavení běží na tomhle zařízení: otevře se uvnitř aplikace, ne v externím prohlížeči
+            String host = Uri.parse(url).getHost();
+            if ("127.0.0.1".equals(host) || "localhost".equals(host)) {
+                runOnUiThread(() -> web.loadUrl(url));
+                return;
+            }
             // z vlákna mostu se aktivita spouští na hlavním vlákně; TV box bez prohlížeče: formulář se otevře přímo tady
             runOnUiThread(() -> {
                 if (otevriVen(url)) return;

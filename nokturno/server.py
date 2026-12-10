@@ -14,6 +14,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import ssl
 import sys
 import threading
@@ -116,6 +117,7 @@ def _hlas_odmitnuti(duvod, cesta):
 # zavaděč ho spustí znovu.
 HLIDAC_S = 60
 HLIDAC_SELHANI = 3
+HLIDAC_ODKLAD_S = 300   # po startu procesu se selhání nepočítají (síť, Wi-Fi a posluchače se rozjíždějí)
 HLIDAC_TIMEOUT_S = 10
 
 
@@ -173,16 +175,22 @@ class HlidacPosluchacu:
         self.timeout_s = timeout_s
         self.spatne = 0
         self.posledni = None
+        self.posledni_mono = None
+        self.start = time.monotonic()
         self.mezera_s = 3 * HLIDAC_S if mezera_s is None else mezera_s
 
     def kolo(self):
         """Jedno kolo; True = posluchače neodpověděly `selhani`× za sebou (už nahlášeno).
         Mezera mezi koly (uspaný počítač) počítadlo nuluje, jinak by se kola před spánkem a po něm sečetla."""
-        ted = time.time()
-        if self.posledni is not None and ted - self.posledni > self.mezera_s:
-            _LOGGER.info("hlídač: mezera %d s (spánek?), počítám znovu", ted - self.posledni)
-            self.spatne = 0
-        self.posledni = ted
+        ted, mono = time.time(), time.monotonic()
+        if self.posledni is not None:
+            cas, beh = ted - self.posledni, mono - self.posledni_mono
+            # uspaný stroj: nástěnné hodiny ujely, monotonic za spánku stojí (nebo naopak) – rozjezd mezi nimi
+            # je známka zamrzlého stroje, ne mrtvých posluchačů
+            if max(cas, beh) > self.mezera_s or abs(cas - beh) > self.mezera_s:
+                _LOGGER.info("hlídač: mezera %d s (spánek?), počítám znovu", max(cas, beh))
+                self.spatne = 0
+        self.posledni, self.posledni_mono = ted, mono
         duvody = [(jmeno, duvod) for jmeno, host, port, https in self.posluchace
                   if (duvod := _zkus_posluchac(host, port, https, self.timeout_s))]
         vadne = [jmeno for jmeno, _ in duvody]
@@ -192,6 +200,9 @@ class HlidacPosluchacu:
                 _LOGGER.info("posluchače zase odpovídají")
             self.spatne = 0
             return False
+        if mono - self.start < HLIDAC_ODKLAD_S:
+            _LOGGER.info("hlídač: po startu ještě nepočítám (%s)", popis)
+            return False
         self.spatne += 1
         _LOGGER.warning("posluchač neodpovídá na /health: %s (%d/%d)", popis, self.spatne, self.selhani)
         if self.spatne < self.selhani:
@@ -200,7 +211,8 @@ class HlidacPosluchacu:
         _LOGGER.error("doplněk %d× za sebou neodpověděl (%s): %s, zásobníky vláken:", self.selhani, ", ".join(vadne), popis)
         for radek in _zasobniky_vlaken():
             _LOGGER.error("  %s", radek)
-        if self.pady is not None:
+        # hlášení jen tam, kde se proces nerestartuje; restart problém vyřeší a hlášení by bylo falešné
+        if self.pady is not None and not self.ukoncit:
             try:
                 raise RuntimeError(f"posluchač neodpovídá: {', '.join(vadne)}")
             except RuntimeError as chyba:
@@ -641,7 +653,13 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError):
             # přehrávač si to rozmyslel a zavřel spojení — běžné, ne chyba
             _LOGGER.debug("klient zavřel spojení při %s", bezpecna_cesta(self.path))
-        except Exception:  # noqa: BLE001 – žádná chyba nesmí ukončit službu
+        except Exception as chyba:  # noqa: BLE001 – žádná chyba nesmí ukončit službu
+            if self._odeslano and isinstance(chyba, (socket.timeout, TimeoutError)):
+                # pomalý klient nestihl číst (TimeoutError při zápisu přes SSL) – běžné, ne pád;
+                # timeout před odesláním (např. zdroj neodpověděl) dál končí 500 a hlášením
+                _LOGGER.debug("klient nestihl číst %s", bezpecna_cesta(self.path))
+                self.close_connection = True
+                return
             _LOGGER.exception("neočekávaná chyba při %s", bezpecna_cesta(self.path))
             pady = getattr(self.server, "pady", None)
             if pady is not None:
@@ -677,7 +695,10 @@ class Handler(BaseHTTPRequestHandler):
                                                 verejny=je_verejny(self.headers, self.client_address[0])))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError):
             pass
-        except Exception:  # noqa: BLE001 – žádná chyba nesmí ukončit službu
+        except Exception as chyba:  # noqa: BLE001 – žádná chyba nesmí ukončit službu
+            if self._odeslano and isinstance(chyba, (socket.timeout, TimeoutError)):
+                self.close_connection = True   # pomalý klient nestihl číst – ne pád
+                return
             _LOGGER.exception("neočekávaná chyba při POST %s", bezpecna_cesta(self.path))
             if not self._odeslano:
                 self.send_error(500, "Internal Server Error")

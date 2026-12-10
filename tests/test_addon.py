@@ -1062,6 +1062,29 @@ class TestKatalogy(unittest.TestCase):
         self.assertNotIn("zeme_ne", vk[1])   # výběr zemí původu má přednost
         self.assertNotIn("without_origin_country", config.vk_parametry(vk[1]))
 
+    def test_sluzby(self):
+        from nokturno.core.lib.dash_api import DISCOVER_PARAMS
+        vk = config.vlastni_katalogy([{"n": "A", "t": "movie", "sl": ["8", 1899, "8", "999", "x", None, True]},
+                                      {"n": "B", "t": "movie", "sl": "8"},
+                                      {"n": "C", "t": "series"}])
+        self.assertEqual(vk[0]["sl"], ["8", "1899"])
+        params = config.vk_parametry(vk[0])
+        self.assertEqual((params["with_watch_providers"], params["watch_region"]), ("8|1899", "CZ"))
+        for klic in ("with_watch_providers", "watch_region"):
+            self.assertRegex(params[klic], DISCOVER_PARAMS[klic])
+        for katalog in vk[1:]:
+            self.assertNotIn("sl", katalog)
+            self.assertNotIn("with_watch_providers", config.vk_parametry(katalog))
+            self.assertNotIn("watch_region", config.vk_parametry(katalog))
+
+    def test_sluzby_ve_formularich(self):
+        """Seznam služeb v obou formulářích je pevný a shoduje se s `mycat.PROVIDERS`."""
+        from nokturno.core.lib import mycat
+        for soubor in ("configure.html", "configure.sk.html"):
+            html = (pathlib.Path(config.__file__).parent / "static" / soubor).read_text(encoding="utf-8")
+            self.assertIn('"sluzby_v": ' + json.dumps([list(p) for p in mycat.PROVIDERS], ensure_ascii=False), html)
+            self.assertIn('providers: "sl"', html)
+
     def test_vyloucene_zanry(self):
         vk = config.vlastni_katalogy([{"n": "A", "t": "movie", "g": [28], "g_ne": [27, 16, 27, 28, "x", 0, True]},
                                       {"n": "B", "t": "movie", "g_ne": "27"},
@@ -4423,6 +4446,43 @@ class TestHlidacPosluchacu(unittest.TestCase):
         self.assertFalse(hlidac.kolo())
         self.assertEqual(hlidac.spatne, 0)
 
+    def test_timeout_pri_zapisu_neni_pad(self):
+        """Pomalý klient nestihl číst (TimeoutError při zápisu) – běžné, do pádů nepatří."""
+        import http.client
+        import threading
+        import types
+        from nokturno import server as srv
+        s = srv.Server(("127.0.0.1", 0), srv.Handler)
+        s.router = types.SimpleNamespace(route=lambda *a, **k: srv.Odpoved(data={"ok": True}), heslo="")
+        s.provoz = None
+        s.pady = mock.Mock()
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        def dotaz():
+            spojeni = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=0.5)
+            try:
+                spojeni.request("GET", "/manifest.json")
+                try:
+                    spojeni.getresponse().read()
+                except (http.client.HTTPException, OSError):
+                    pass   # handler nic neodeslal, spojení se zavře
+            finally:
+                spojeni.close()
+
+        for vyjimka in (TimeoutError("write timed out"), __import__("socket").timeout("timed out")):
+            def posli(handler, odpoved, vyjimka=vyjimka):
+                handler._odeslano = True   # hlavičky odešly, timeout přišel až při zápisu těla
+                raise vyjimka
+            with mock.patch.object(srv.Handler, "_posli", posli):
+                dotaz()
+        s.pady.zaznamenej.assert_not_called()
+
+        # timeout ještě před odesláním (zdroj neodpověděl) je dál chyba: 500 a hlášení
+        with mock.patch.object(srv.Handler, "_posli", side_effect=TimeoutError("upstream")):
+            dotaz()
+        s.pady.zaznamenej.assert_called_once()
+
     def test_ukoncit_pod_zavadecem_a_v_dockeru(self):
         from nokturno import server as srv
         self.assertFalse(srv.hlidac_ukoncit({}))
@@ -4442,6 +4502,7 @@ class TestHlidacPosluchacu(unittest.TestCase):
         pady = mock.Mock()
         hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", hluchy.getsockname()[1], True)],
                                       pady=pady, timeout_s=0.3)
+        hlidac.start -= srv.HLIDAC_ODKLAD_S + 1   # po odkladu po startu
         with self.assertLogs("nokturno", "WARNING") as log:
             self.assertFalse(hlidac.kolo())
             self.assertFalse(hlidac.kolo())
@@ -4465,6 +4526,7 @@ class TestHlidacPosluchacu(unittest.TestCase):
         pady = mock.Mock()
         hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", hluchy.getsockname()[1], True)],
                                       pady=pady, timeout_s=0.3)
+        hlidac.start -= srv.HLIDAC_ODKLAD_S + 1   # po odkladu po startu
         with self.assertLogs("nokturno", "WARNING"):
             self.assertFalse(hlidac.kolo())
             self.assertFalse(hlidac.kolo())
@@ -4472,3 +4534,45 @@ class TestHlidacPosluchacu(unittest.TestCase):
             self.assertFalse(hlidac.kolo())
         self.assertEqual(hlidac.spatne, 1)
         pady.zaznamenej.assert_not_called()
+
+    def _hluchy(self):
+        import socket
+        hluchy = socket.socket()
+        hluchy.bind(("127.0.0.1", 0))
+        hluchy.listen(8)
+        self.addCleanup(hluchy.close)
+        return hluchy.getsockname()[1]
+
+    def test_po_startu_se_selhani_nepocita(self):
+        from nokturno import server as srv
+        pady = mock.Mock()
+        hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", self._hluchy(), True)], pady=pady, timeout_s=0.3)
+        with self.assertLogs("nokturno", "INFO") as log:
+            for _ in range(5):
+                self.assertFalse(hlidac.kolo())
+        self.assertEqual(hlidac.spatne, 0)
+        self.assertIn("po startu ještě nepočítám", "\n".join(log.output))
+        pady.zaznamenej.assert_not_called()
+
+    def test_pady_se_pri_restartu_nehlasi(self):
+        from nokturno import server as srv
+        pady = mock.Mock()
+        hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", self._hluchy(), True)], pady=pady,
+                                      ukoncit=True, timeout_s=0.3)
+        hlidac.start -= srv.HLIDAC_ODKLAD_S + 1
+        with self.assertLogs("nokturno", "WARNING"):
+            self.assertFalse(hlidac.kolo())
+            self.assertFalse(hlidac.kolo())
+            self.assertTrue(hlidac.kolo(), "restart se spustí, hlášení ne")
+        pady.zaznamenej.assert_not_called()
+
+    def test_zamrzly_stroj_podle_monotonic(self):
+        from nokturno import server as srv
+        hlidac = srv.HlidacPosluchacu([("HTTPS", "127.0.0.1", self._hluchy(), True)], timeout_s=0.3)
+        hlidac.start -= srv.HLIDAC_ODKLAD_S + 1
+        with self.assertLogs("nokturno", "WARNING"):
+            self.assertFalse(hlidac.kolo())
+            self.assertFalse(hlidac.kolo())
+            hlidac.posledni_mono -= 1000   # monotonic ujel, nástěnné hodiny ne
+            self.assertFalse(hlidac.kolo())
+        self.assertEqual(hlidac.spatne, 1)

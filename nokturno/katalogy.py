@@ -36,7 +36,9 @@ dotaz stáhne tolik stránek dashboardu, kolik je potřeba.
 Vlastní úložiště (od 12.7.0): s nastaveným úložištěm (WebDAV/SMB) má manifest navíc katalog
 „Vlastní úložiště“ pro filmy i seriály — jen tituly, které v úložišti leží. Titul podle názvu
 souboru či složky určí jádro (`Engine.storage_titles`, stejně jako menu Moje úložiště v Kodi).
-Tenhle katalog na účtech závisí, takže se pro něj jádro založit musí (`engine` v `polozky`).
+Vedle něj „Vlastní úložiště – poslední přidané“ se stejnými tituly podle času změny souboru, od
+nejnovějšího (seriál podle nejnovějšího dílu); server, který čas neposílá, ho má prázdný.
+Tyhle katalogy na účtech závisí, takže se pro ně jádro založit musí (`engine` v `polozky`).
 """
 import logging
 import os
@@ -163,6 +165,8 @@ KPREFIX = "nktk:"       # id: `nktk:<interpret>` (meta), `nktk:<interpret>:<konc
 K_NOVE, K_ABECEDA = "koncerty.nove", "koncerty.abeceda"
 ULOZISTE = "uloziste"   # tituly z vlastního úložiště: `nokturno.uloziste`, filmy i seriály
 ULOZISTE_NAZEV = {"cs": "Vlastní úložiště", "sk": "Vlastné úložisko"}
+ULOZISTE_NOVE = "uloziste.nove"   # totéž, naposledy přidané první
+ULOZISTE_NOVE_NAZEV = {"cs": "Vlastní úložiště – poslední přidané", "sk": "Vlastné úložisko – naposledy pridané"}
 ULOZISTE_DEADLINE = 8.0   # nestihnuté tituly doběhnou do cache jádra na pozadí, další načtení je ukáže
 HLEDAT = "hledat"       # katalog jen pro hledání (`search` povinné), na domovské obrazovce není
 ZANRY_KONCERTU = {"czech": "Česká scéna", "slovak": "Slovenská scéna", "czech rock": "Český rock",
@@ -320,22 +324,29 @@ class Katalogy:
                  "length_min": (f.get("duration") or 0) // 60} for f in k[1][k[2]]["files"]]
 
     @staticmethod
-    def _uloziste_polozky(engine, typ):
-        """Náhledy titulů typu `typ` ze všech úložišť jádra, podle abecedy."""
-        cesty = []
+    def _uloziste_polozky(engine, typ, nove=False):
+        """Náhledy titulů typu `typ` ze všech úložišť jádra, podle abecedy; `nove` = naposledy přidané první."""
+        soubory = []
         for api in engine.storages:
             try:
-                cesty += [f["path"] for f in api.files()]
+                soubory += api.recent() if nove else api.files()
             except Exception as err:  # noqa: BLE001 – nedostupné úložiště: ostatní dál
                 _LOGGER.info("úložiště %s: %s", getattr(api, "name", "?"), err)
+        if nove:   # pořadí napříč úložišti
+            soubory.sort(key=lambda f: f["mtime"], reverse=True)
+        cesty = list(dict.fromkeys(f["path"] for f in soubory))
         # ponytail: celý seznam při každé stránce; levné, soubory i tituly drží cache jádra
         videne, out = set(), []
-        for _cesta, (meta, ctype, _s, _e) in engine.storage_titles(cesty, deadline=ULOZISTE_DEADLINE).items():
+        tituly = engine.storage_titles(cesty, deadline=ULOZISTE_DEADLINE)
+        for cesta in cesty:
+            if cesta not in tituly:
+                continue
+            meta, ctype, _s, _e = tituly[cesta]
             nahl = nahled(typ, meta) if ctype == typ else None
             if nahl and nahl["id"] not in videne:
                 videne.add(nahl["id"])
                 out.append(nahl)
-        return sorted(out, key=lambda p: p["name"].casefold())
+        return out if nove else sorted(out, key=lambda p: p["name"].casefold())
 
     def _vlastni_polozky(self, typ, cat, skip):
         """Náhledy `skip`–`skip+100` vlastního katalogu; stránky dashboardu souběžně."""
@@ -366,8 +377,9 @@ class Katalogy:
         vlastni = [{"type": c["t"], "id": f"{PREFIX}{VK}{i}", "name": c["n"],
                     "extra": [{"name": "skip", "isRequired": False}]}
                    for i, c in enumerate(self.vlastni(options))]
-        uloziste = [{"type": typ, "id": PREFIX + ULOZISTE, "name": ULOZISTE_NAZEV.get(jazyk, ULOZISTE_NAZEV["cs"]),
+        uloziste = [{"type": typ, "id": PREFIX + klic, "name": nazvy.get(jazyk, nazvy["cs"]),
                      "extra": [{"name": "skip", "isRequired": False}]}
+                    for klic, nazvy in ((ULOZISTE, ULOZISTE_NAZEV), (ULOZISTE_NOVE, ULOZISTE_NOVE_NAZEV))
                     for typ in ("movie", "series")] if ma_uloziste(options) else []
         return dashboard + vlastni + uloziste + self._koncerty_manifest(options, jazyk) + [{"type": typ, "id": PREFIX + klic, "name": sk if jazyk == "sk" else cs,
                              "extra": [{"name": "skip", "isRequired": False}]}
@@ -415,12 +427,12 @@ class Katalogy:
         """Náhledy jedné stránky katalogu. None = takový katalog tahle instance nemá.
         `engine` = funkce, která vrátí jádro pro `options` (jen katalog vlastního úložiště)."""
         klic = katalog_id[len(PREFIX):] if str(katalog_id).startswith(PREFIX) else ""
-        if klic == ULOZISTE:
+        if klic in (ULOZISTE, ULOZISTE_NOVE):
             if typ not in ("movie", "series") or engine is None or not ma_uloziste(options):
                 return None
             skip = max(0, int(skip or 0))
             try:
-                return self._uloziste_polozky(engine(), typ)[skip:skip + STRANKA_VK]
+                return self._uloziste_polozky(engine(), typ, klic == ULOZISTE_NOVE)[skip:skip + STRANKA_VK]
             except Exception as err:  # noqa: BLE001 – limit nových jader, výpadek: prázdný katalog
                 _LOGGER.warning("katalog vlastního úložiště: %s", err)
                 return []

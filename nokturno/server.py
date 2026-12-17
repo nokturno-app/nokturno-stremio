@@ -135,13 +135,16 @@ def _zkus_posluchac(host, port, https=False, timeout=HLIDAC_TIMEOUT_S):
         spojeni = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
     else:
         spojeni = http.client.HTTPConnection(host, port, timeout=timeout)
-    zacatek = time.monotonic()
+    zacatek, navazano = time.monotonic(), False
     try:
+        spojeni.connect()
+        navazano = True
         spojeni.request("GET", "/health", headers={"Connection": "close", "User-Agent": "nokturno-hlidac"})
         status = spojeni.getresponse().status
         return "" if status == 200 else f"status {status}"
     except (OSError, http.client.HTTPException) as e:
-        return f"{type(e).__name__}: {e} po {time.monotonic() - zacatek:.1f} s"
+        return f"{type(e).__name__}: {e} po {time.monotonic() - zacatek:.1f} s" \
+               f" ({'spojení navázáno, bez odpovědi' if navazano else 'spojení nenavázáno'})"
     finally:
         spojeni.close()
 
@@ -161,6 +164,12 @@ def hlidac_ukoncit(env=os.environ):
     """Ukončit proces jen pod zavaděčem (nastaví NOKTURNO_UPDATE_URL; APK ho má prázdné, běží v jeho procesu)
     nebo v Dockeru (`NOKTURNO_HLIDAC_UKONCIT=1` v Dockerfile, restart převezme politika kontejneru)."""
     return bool(env.get("NOKTURNO_UPDATE_URL")) or env.get("NOKTURNO_HLIDAC_UKONCIT", "").strip() == "1"
+
+
+def hlidac_pady(pady, env=os.environ):
+    """Kam hlásit neodpovídající posluchače. Na Androidu nikam, jen do logu: systém aplikaci na pozadí uspává
+    a omezuje jí síť, takže selže i spojení na vlastní adresu a hlášení o pádu by bylo falešné."""
+    return None if env.get("NOKTURNO_BEH") == "android" else pady
 
 
 class HlidacPosluchacu:
@@ -921,7 +930,7 @@ def main(argv=None):
     if https_port and spust_https(server, args.host, https_port, os.path.join(args.data, "tls")) is not None:
         posluchace.append(("HTTPS", args.host, https_port, True))
     if os.environ.get("NOKTURNO_HLIDAC", "1").strip().lower() not in ("0", "false", "ne", "no"):
-        hlidac = HlidacPosluchacu(posluchace, pady=server.pady, ukoncit=hlidac_ukoncit())
+        hlidac = HlidacPosluchacu(posluchace, pady=hlidac_pady(server.pady), ukoncit=hlidac_ukoncit())
         threading.Thread(target=hlidac.bez, daemon=True, name="nokturno-hlidac").start()
     try:
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())

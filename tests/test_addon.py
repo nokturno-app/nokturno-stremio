@@ -887,6 +887,10 @@ class TestKatalogy(unittest.TestCase):
                 return [{"path": "Filmy/Matrix.1999.mkv"}, {"path": "Filmy/Matrix.1999.CZ.avi"},
                         {"path": "Serialy/Polda/S01E01.mkv"}, {"path": "Filmy/Alien.1979.mkv"}, {"path": "neznamy.mkv"}]
 
+            def recent(self, limit=None):
+                return [{"path": "Filmy/Matrix.1999.CZ.avi", "mtime": 5}, {"path": "Filmy/Alien.1979.mkv", "mtime": 9},
+                        {"path": "Filmy/Matrix.1999.mkv", "mtime": 2}]
+
         class Rozbite:
             def files(self):
                 raise OSError("nedostupné")
@@ -905,6 +909,10 @@ class TestKatalogy(unittest.TestCase):
         self.assertEqual([p["id"] for p in filmy], ["tt0133093", "tt0078748"], "bez duplicit, podle abecedy")
         serialy = self.r.route(f"/c/{kousek}/catalog/series/nokturno.uloziste.json", ZAKLAD).data["metas"]
         self.assertEqual([p["name"] for p in serialy], ["Polda"])
+        self.assertIn(("movie", "nokturno.uloziste.nove", "Vlastní úložiště – poslední přidané"),
+                      [(c["type"], c["id"], c["name"]) for c in m["catalogs"]])
+        nove = self.r.route(f"/c/{kousek}/catalog/movie/nokturno.uloziste.nove.json", ZAKLAD).data["metas"]
+        self.assertEqual([p["id"] for p in nove], ["tt0078748", "tt0133093"], "naposledy přidané první, bez duplicit")
         bez = config.encode(config.from_mapping({"ws_username": "u"}))
         self.assertEqual(self.r.route(f"/c/{bez}/catalog/movie/nokturno.uloziste.json", ZAKLAD).status, 404,
                          "bez úložiště takový katalog není")
@@ -1059,6 +1067,9 @@ class TestKatalogy(unittest.TestCase):
                                       {"n": "B", "t": "movie", "zeme": ["CZ"], "zeme_ne": ["JP"]}])
         self.assertEqual(vk[0]["zeme_ne"], ["JP", "KR"])
         self.assertEqual(config.vk_parametry(vk[0])["without_origin_country"], "JP|KR")
+        dily = config.vlastni_katalogy([{"n": "A", "t": "series", "vys": "2026"}, {"n": "B", "t": "movie", "vys": "2026"},
+                                        {"n": "C", "t": "series", "vys": "26"}])
+        self.assertEqual([config.vk_parametry(c).get("air_year_from") for c in dily], ["2026", None, None])
         self.assertNotIn("zeme_ne", vk[1])   # výběr zemí původu má přednost
         self.assertNotIn("without_origin_country", config.vk_parametry(vk[1]))
 
@@ -2264,6 +2275,10 @@ class TestLimityAUklid(unittest.TestCase):
         self.assertFalse(i.platna(stary, now=mod.STARE_DO + 1))
         self.assertTrue(i.k_obnove(stary, now=mod.STARE_DO - 1))
         self.assertTrue(config.ID_RE.match(t) and config.ID_RE.match(stary))
+        # přechodné období už skončilo, pro formulář a /stream ho test posune za dnešek
+        prechod = mock.patch.object(mod, "STARE_DO", now + 1000)
+        prechod.start()
+        self.addCleanup(prechod.stop)
         r = router()
         r.identita = Identita("tajne")
         s = config.encode(config.from_mapping({**NASTAVENI, "id": stary}))
@@ -4491,6 +4506,24 @@ class TestHlidacPosluchacu(unittest.TestCase):
         self.assertTrue(srv.hlidac_ukoncit({"NOKTURNO_HLIDAC_UKONCIT": "1"}))
         with open(os.path.join(os.path.dirname(__file__), "..", "Dockerfile"), encoding="utf-8") as f:
             self.assertIn("NOKTURNO_HLIDAC_UKONCIT=1", f.read(), "Docker nemá zavaděč, restart musí převzít kontejner")
+
+    def test_na_androidu_se_pad_nehlasi(self):
+        from nokturno import server as srv
+        pady = object()
+        self.assertIsNone(srv.hlidac_pady(pady, {"NOKTURNO_BEH": "android"}))
+        self.assertIs(srv.hlidac_pady(pady, {"NOKTURNO_BEH": "docker"}), pady)
+        self.assertIs(srv.hlidac_pady(pady, {}), pady)
+
+    def test_duvod_rozlisi_nenavazane_spojeni(self):
+        import socket
+        from nokturno import server as srv
+        s = socket.socket()               # přijme spojení, ale neodpoví
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        port = s.getsockname()[1]
+        self.assertIn("(spojení navázáno, bez odpovědi)", srv._zkus_posluchac("127.0.0.1", port, timeout=0.3))
+        s.close()
+        self.assertIn("(spojení nenavázáno)", srv._zkus_posluchac("127.0.0.1", port, timeout=0.3))
 
     def test_hluchy_posluchac_nahlasi_po_trech_kolech(self):
         import socket

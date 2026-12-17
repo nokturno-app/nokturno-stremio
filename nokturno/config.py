@@ -219,6 +219,9 @@ def _vk_jeden(c):
         hodnota = str(c.get(pole) or "").strip()
         if hodnota and DISCOVER_PARAMS[param].match(hodnota) and "posl" not in out:
             out[pole] = hodnota
+    vys = str(c.get("vys") or "").strip()
+    if out["t"] == "series" and DISCOVER_PARAMS["air_year_from"].match(vys):   # aspoň jeden díl odvysílaný od roku
+        out["vys"] = vys
     zeme = mycat_lib.countries_of({"countries": [str(x) for x in c.get("zeme") or [] if isinstance(x, str)]})
     if zeme:   # země původu; starý „původní jazyk“ `l` dál platí, formulář ho při úpravě převede na zemi
         out["zeme"] = zeme
@@ -308,7 +311,7 @@ def vk_parametry(c):
               "with_original_language": "|".join(dict.fromkeys(
                   lang for z in c.get("zeme") or [] for lang in mycat_lib.COUNTRY_LANGS.get(z, ())))
               if c.get("zeme") else c.get("l") or "", "year_from": year_from,
-              "year_to": year_to,
+              "year_to": year_to, "air_year_from": c.get("vys") or "",
               "sort_by": "popularity.desc" if c.get("s") == mycat_lib.ALPHA else c.get("s") or ""}
     if params["with_watch_providers"]:
         params["watch_region"] = mycat_lib.PROVIDER_REGION

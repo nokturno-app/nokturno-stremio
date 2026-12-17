@@ -23,6 +23,22 @@ import os
 import threading
 import time
 
+REPLACE_TRIES = 5
+REPLACE_WAIT_S = 0.05   # × pořadí pokusu, dohromady nejvýš půl sekundy
+
+
+def replace_file(tmp, path):
+    """`os.replace`, které ve Windows počká na soubor otevřený jiným procesem. Doplněk, služba i antivir
+    čtou tytéž soubory a Windows pak přejmenování odmítne (`PermissionError`, WinError 5 a 32), i když
+    za pár milisekund projde. Jinde se neopakuje, tam je odmítnutí trvalé (práva složky)."""
+    for attempt in range(1, REPLACE_TRIES + 1):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if os.name != "nt" or attempt == REPLACE_TRIES:
+                raise
+            time.sleep(REPLACE_WAIT_S * attempt)
+
 try:                      # POSIX (Linux, CoreELEC, Android, macOS)
     import fcntl
 except ImportError:       # pragma: no cover – Windows
@@ -250,7 +266,7 @@ class Store:
                     os.chmod(tmp, 0o600)
                 except OSError:
                     pass
-                os.replace(tmp, path)
+                replace_file(tmp, path)
                 self._sigs[name] = self._sig(path)
             except OSError as err:  # zápis není kritický, ať kvůli němu nepadne výpis — ale ať je vidět
                 _LOGGER.warning("zápis %s selhal: %s", path, err)
@@ -596,7 +612,7 @@ class Store:
                 try:
                     with open(tmp, "w", encoding="utf-8") as f:
                         json.dump(data, f, ensure_ascii=False)
-                    os.replace(tmp, path)
+                    replace_file(tmp, path)
                 except (OSError, TypeError, ValueError):
                     # zápis do cache je bonus: plný disk i data, která nejdou serializovat (`set`), nesmí
                     # shodit hledání, na které se čeká (Office 2026-10-01: TypeError z částečného seznamu)
@@ -682,7 +698,12 @@ class Store:
         jednotlivých záznamů nedá zjistit — a nejdelší z nich (hlavičky souborů, detail
         titulu z TMDB) platí 30 dní. Dřívější hranice 72 h tyhle záznamy mazala po třech
         dnech a každé další otevření titulu je pak četlo znovu ze sítě. Prošlé záznamy
-        mezitím nepřekáží, strop velikosti hlídá, aby cache nerostla."""
+        mezitím nepřekáží, strop velikosti hlídá, aby cache nerostla.
+
+        `max_bytes` je místo na disku, ne součet velikostí souborů: každý soubor zabere
+        aspoň celý blok (4 KB) a většina záznamů je menší. Office 2026-12-12: 124 MB dat
+        v 26 843 souborech zabíralo 318 MB, na boxu se 4 GB došlo místo, Android smazal
+        rozbalené soubory Kodi a Kodi startovalo do černé obrazovky."""
         cdir = os.path.join(self.cache_dir, "cache")
         hranice = time.time() - max_age
         smazano = 0
@@ -699,7 +720,9 @@ class Store:
                     os.remove(entry.path)
                     smazano += 1
                 else:
-                    zbyva.append((st.st_mtime, st.st_size, entry.path))
+                    # st_blocks (po 512 B) = skutečné místo; Windows ho nemá → zaokrouhlit na blok 4 KB
+                    disk = getattr(st, "st_blocks", 0) * 512 or -(-st.st_size // 4096) * 4096
+                    zbyva.append((st.st_mtime, disk, entry.path))
             except OSError:
                 pass
         celkem = sum(size for _mtime, size, _path in zbyva)
